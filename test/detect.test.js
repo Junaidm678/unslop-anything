@@ -3341,6 +3341,28 @@ test("template-theme flags create-vite's #646cff and #535bf2", () => {
   assert.deepStrictEqual(rulesFor("a { color: #646cf0; }\n"), []);
   assert.deepStrictEqual(rulesFor("a { color: #646cffaa; }\n"), []);
 });
+test("template-theme catches Next.js and Create React App starter leftovers", () => {
+  const rulesFor = (src, file = "App.tsx") =>
+    scanSource(src, file).map((f) => f.rule).filter((r) => r === "template-theme");
+
+  // Next.js starter copy and default images.
+  assert.deepStrictEqual(rulesFor("Get started by editing page.tsx"), ["template-theme"]);
+  assert.deepStrictEqual(rulesFor('<Image src="/next.svg" alt="Next.js" />'), ["template-theme"]);
+  assert.deepStrictEqual(rulesFor('<Image src="/vercel.svg" alt="Vercel" />'), ["template-theme"]);
+
+  // Other Next.js images should remain quiet.
+  assert.deepStrictEqual(rulesFor('<Image src="/custom-logo.svg" alt="Brand" />'), []);
+
+  // Create React App starter leftovers.
+  assert.deepStrictEqual(rulesFor("const logo = 'App-logo-spin';"), ["template-theme"]);
+  assert.deepStrictEqual(rulesFor("Edit <code>src/App.js</code> and save to reload"), ["template-theme"]);
+  assert.deepStrictEqual(rulesFor(".App { color: #61dafb; }", "App.css"), ["template-theme"]);
+
+  // The CRA color in logo, icon, and brand files should remain quiet.
+  for (const file of ["logo.tsx", "icon.css", "brand.css"]) {
+    assert.deepStrictEqual(rulesFor(".logo { color: #61dafb; }", file), []);
+  }
+});
 
 test("slop-gradient reads rgb() and hsl() stops", () => {
   const rulesFor = (src) => scanSource(src, "a.css").map((f) => f.rule).filter((r) => r === "slop-gradient");

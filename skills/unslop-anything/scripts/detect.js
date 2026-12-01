@@ -1145,16 +1145,30 @@ const rules = [
     stacks: null,
     message: "The project template's default color is still the theme.",
     fix: "Pick the brand's own accent and define semantic roles (background, surface, text, accent, destructive). Ask first if that purple has become the brand.",
-    find({ code, stack }) {
+        find({ code, stack, file }) {
       const re = stack === "xml"
         ? /#(?:[fF]{2})?(?:6200[eE][eE]|3700[bB]3|[bB][bB]86[fF][cC])\b/
-        : /seedColor:\s*Colors\.deepPurple|0x[fF]{2}(?:6650[aA]4|[dD]0[bB][cC][fF][fF]|6200[eE][eE]|3700[bB]3|[bB][bB]86[fF][cC])\b|#(?:6200[eE][eE]|3700[bB]3|[bB][bB]86[fF][cC]|0[aA]7[eE][aA]4|646[cC][fF]{2}|535[bB][fF]2)\b|<HelloWave\b|<ParallaxScrollView\b/;
+        : /seedColor:\s*Colors\.deepPurple|0x[fF]{2}(?:6650[aA]4|[dD]0[bB][cC][fF][fF]|6200[eE][eE]|3700[bB]3|[bB][bB]86[fF][cC])\b|#(?:6200[eE][eE]|3700[bB]3|[bB][bB]86[fF][cC]|0[aA]7[eE]a4|646[cC][fF]{2}|535[bB][fF]2)\b|<HelloWave\b|<ParallaxScrollView\b/;
+
       // #646cff / #535bf2 are create-vite's starter link and hover colors.
-      // One finding per file, like drawer-nav: the default tint and the
-      // starter-screen components are the same leftover.
+      // Next.js and Create React App starter leftovers.
+      const starterRe = /Get started by editing|src\s*=\s*["']\/(?:next|vercel)\.svg["']|App-logo-spin|Edit\s*<code>\s*src\/App\.js\s*<\/code>\s*and save to reload/;
+
+      // CRA's #61dafb is a starter color, but may be intentional in brand assets.
+      const isBrandAsset = /icon|logo|brand/i.test(path.basename(file || ""));
+
+      const reWithCraColor = isBrandAsset
+        ? starterRe
+        : new RegExp(`${starterRe.source}|#61dafb`, "i");
+
+      // One finding per file: these are all template leftovers.
       const first = matches(re, code).next();
-      return first.done ? [] : [first.value.index];
+      if (!first.done) return [first.value.index];
+
+      const starter = matches(reWithCraColor, code).next();
+      return starter.done ? [] : [starter.value.index];
     },
+
   },
   {
     id: "glow-shadow",
