@@ -2438,9 +2438,22 @@ const rules = [
     platforms: ["mobile"],
     message: "Hover behavior in a touch app. Nobody hovers on a phone.",
     fix: "Make the information or control visible without hover, or guard it with @media (hover: hover) for pointer devices only.",
-    find({ code }) {
+       find({ code }) {
       if (/hover:\s*hover/.test(code)) return [];
-      return [...matches(/\bonHoverIn\b|\bonMouseEnter\b|\bonMouseOver\b|:hover\b/, code)].map((m) => m.index);
+
+      const found = [...matches(/\bonHoverIn\b|\bonMouseEnter\b|\bonMouseOver\b|:hover\b/, code)].map((m) => m.index);
+
+      const hidden = /(?:^|\s)(?:opacity-0|hidden|invisible)(?=\s|$)/;
+      const revealed = /(?:^|\s)(?:(?:group|peer)-)?hover(?:\/[\w-]+)?:((?:opacity-100|block|flex|visible))(?=\s|$)/;
+
+      for (const m of matches(/(?:^|\s)(?:className|class)\s*=\s*("[^"]*"|'[^']*')/g, code)) {
+        const classes = m[1].slice(1, -1);
+        if (hidden.test(classes) && revealed.test(classes)) {
+          found.push(m.index);
+        }
+      }
+
+      return found;
     },
   },
   {
