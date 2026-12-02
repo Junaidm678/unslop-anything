@@ -753,6 +753,29 @@ test("Less stylesheets are scanned like CSS", () => {
   assert.deepStrictEqual(scanSource(less, "styles.scss").map((f) => f.rule), ["hover-only", "transition-all", "hover-scale"]);
 });
 
+test("vague-button leaves Submit in headings and plain text alone (issue #501)", () => {
+  const rulesFor = (src, kind = "web") => scanSource(src, "a.tsx", { kind }).map((f) => f.rule);
+  // The issue's repro: not a button or link, so quiet.
+  assert.deepStrictEqual(rulesFor("<h1>Submit</h1>\n<p>Share a link with the community.</p>\n"), []);
+  assert.deepStrictEqual(rulesFor("<DialogTitle>Submit</DialogTitle>\n"), []);
+  assert.deepStrictEqual(rulesFor("<Text style={styles.title}>Submit</Text>\n", "mobile"), []);
+  // A closed button before the heading does not enclose it.
+  assert.deepStrictEqual(rulesFor('<button type="button">Send order</button>\n<h2>Submit</h2>\n'), []);
+  assert.deepStrictEqual(rulesFor('<head><link rel="stylesheet" href="a.css"></head>\n<h1>Submit</h1>\n'), []);
+  // Text right after a closed button is outside it.
+  assert.deepStrictEqual(rulesFor("<div><button>Save</button>Submit</div>\n"), []);
+  // A nested button of the same kind does not close the outer one.
+  assert.deepStrictEqual(rulesFor("<Pressable><Pressable><Text>Cancel</Text></Pressable><Text>Submit</Text></Pressable>\n", "mobile"), ["vague-button"]);
+  // Still flagged inside a button or link, including a nested label.
+  assert.deepStrictEqual(rulesFor("<button>Submit</button>\n"), ["vague-button"]);
+  assert.deepStrictEqual(rulesFor("<Button>Submit</Button>\n"), ["vague-button"]);
+  assert.deepStrictEqual(rulesFor("<Pressable onPress={send}><Text>Submit</Text></Pressable>\n", "mobile"), ["vague-button"]);
+  assert.deepStrictEqual(rulesFor('<a href="/docs">Click here</a>\n'), ["vague-button"]);
+  assert.deepStrictEqual(rulesFor("<el-button>Submit</el-button>\n"), ["vague-button"]);
+  assert.deepStrictEqual(rulesFor("<v-btn>Submit</v-btn>\n"), ["vague-button"]);
+  assert.deepStrictEqual(rulesFor("<TouchableOpacity onPress={go}>\n  <Text>Tap here</Text>\n</TouchableOpacity>\n", "mobile"), ["vague-button"]);
+});
+
 test("vague-button catches Swift, Compose and Flutter buttons", () => {
   assert.deepStrictEqual(scanSource('Button("Submit") { save() }', "a.swift").map((f) => f.rule), ["vague-button"]);
   assert.deepStrictEqual(scanSource('Button(onClick = {}) { Text("Submit") }', "a.kt").map((f) => f.rule), ["vague-button"]);
@@ -5605,6 +5628,27 @@ test("the detector reads .mts, .cts, .cjs, .htm, .pcss and .postcss files (issue
     const { findings, filesScanned } = scan([dir]);
     assert.strictEqual(filesScanned, cases.length);
     assert.deepStrictEqual(findings.map((f) => path.basename(f.file)).sort(), cases.map(([file]) => file).sort());
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("declaration and minified files stay skipped whatever the extension case (issue #416)", () => {
+  // The extension lookup lowercases the name, so the skip has to as well.
+  const jsx = 'export const A = () => <div className="bg-gradient-to-r from-purple-500 to-pink-500" />;\n';
+  const os = require("os");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "unslop-416-case-"));
+  try {
+    for (const file of ["vendor.MIN.JS", "lib.Min.Mjs", "types.D.TS", "types.d.MTS"]) {
+      fs.writeFileSync(path.join(dir, file), jsx);
+    }
+    // Quiet case next to it: an ordinary uppercase-extension file is still read.
+    fs.writeFileSync(path.join(dir, "Comp.JS"), jsx);
+    fs.mkdirSync(path.join(dir, ".unslop-anything"));
+    fs.writeFileSync(path.join(dir, ".unslop-anything", "config.json"), "{}");
+    const { findings, filesScanned } = scan([dir]);
+    assert.strictEqual(filesScanned, 1);
+    assert.deepStrictEqual(findings.map((f) => path.basename(f.file)), ["Comp.JS"]);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

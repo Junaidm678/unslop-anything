@@ -3274,7 +3274,36 @@ const rules = [
     message: "Button label that does not say what happens.",
     fix: "Use a verb and an object: \"Save address\", \"Send invoice\", \"Book table\".",
     find({ code }) {
-      const hits = [...matches(/(?:title|label|text)\s*[=:]\s*\{?\s*["'](?:Submit|Click here|Tap here)["']|>\s*(?:Submit|Click here|Tap here)\s*</i, code)].map((m) => m.index);
+      const hits = [...matches(/(?:title|label|text)\s*[=:]\s*\{?\s*["'](?:Submit|Click here|Tap here)["']/i, code)].map((m) => m.index);
+      // Element text counts only inside a button or link, so a "Submit" page
+      // heading or a <Text> outside a button stays quiet (issue #501), as the
+      // native branches below already do.
+      const buttonTag = /<(a|button|Link|NavLink|RouterLink|router-link|Pressable|Touchable\w*|[A-Za-z][\w.:-]*?(?:button|btn))(?=[\s/>])/gi;
+      for (const m of matches(/>\s*(?:Submit|Click here|Tap here)\s*</i, code)) {
+        const before = code.slice(0, m.index + 1);
+        const opens = [...matches(buttonTag, before)];
+        const enclosed = opens.some((t) => {
+          if (t[1] === "link") return false;
+          const close = tagEnd(code, t.index + t[0].length);
+          if (close === -1 || close > m.index || code[close - 1] === "/") return false;
+          // Still open at the label? Count same-name tags by depth, so a nested
+          // <Pressable>...</Pressable> does not close the outer one. The text
+          // match starts at a ">", which may end a closing tag, so read through it.
+          const name = t[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const segment = code.slice(close + 1, m.index + 1);
+          let depth = 1;
+          for (const tok of matches(new RegExp(`<(/?)${name}(?=[\\s/>])`, "i"), segment)) {
+            if (tok[1]) {
+              if (--depth === 0) return false;
+            } else {
+              const end = tagEnd(segment, tok.index + tok[0].length);
+              if (end !== -1 && segment[end - 1] !== "/") depth++;
+            }
+          }
+          return true;
+        });
+        if (enclosed) hits.push(m.index);
+      }
       // An <input type="submit|button"> carries its label in value=. The tag is read to
       // its real end, so `onClick={() => go()}` or `disabled={n > 0}` does not cut it, and
       // other attributes' quoted values (`title="type=submit"`) are left out.
@@ -3408,6 +3437,18 @@ const MAX_FILE_CHARS = 1_000_000;
 const stripBom = (text) => (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
 const byCode = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
+// A path with its symlinks resolved, or the path as given when it does not
+// exist. On macOS the temp folder is under /var, a symlink to /private/var, and
+// process.cwd() gives the /private form, so paths are also compared resolved
+// (issue #452).
+function realPath(p) {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return p;
+  }
+}
+
 function relativeWithin(dir, file) {
   const rel = path.relative(dir, file);
   return rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel) ? null : rel;
@@ -3415,7 +3456,10 @@ function relativeWithin(dir, file) {
 
 function compileIgnorePath(entry, base) {
   const segments = entry.replace(/\\/g, "/").split("/").filter((s) => s && s !== ".");
-  if (path.isAbsolute(entry) || segments.includes("..")) return { anchor: path.resolve(base, entry) };
+  if (path.isAbsolute(entry) || segments.includes("..")) {
+    const anchor = path.resolve(base, entry);
+    return { anchor, realAnchor: realPath(anchor) };
+  }
   if (!segments.length) return null;
   return { segments: segments.map((s) => (s === "**" ? s : /[*?]/.test(s) ? new RegExp(`^${s.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]")}$`) : s)) };
 }
@@ -3432,11 +3476,11 @@ function segmentsMatch(pattern, segments, p, s) {
   return ok && segmentsMatch(pattern, segments, p + 1, s + 1);
 }
 
-function ignoredPath(file, config) {
+function ignoredPath(file, config, real = file) {
   const rel = relativeWithin(config.dir, file);
   const segments = (rel === null ? file : rel).split(/[\\/]/).filter(Boolean);
   return config.ignorePaths.some((p) => {
-    if (p.anchor) return relativeWithin(p.anchor, file) !== null;
+    if (p.anchor) return relativeWithin(p.anchor, file) !== null || relativeWithin(p.realAnchor, real) !== null;
     for (let i = 0; i < segments.length; i++) {
       if (segmentsMatch(p.segments, segments, 0, i)) return true;
     }
@@ -3553,7 +3597,7 @@ function walk(target, opts, out = [], unreadableDirs = []) {
     } else if (entry.isFile()) {
       if (!stackForFile(entry.name)) continue;
       if (!opts.includeTests && (TEST_FILE.test(entry.name) || TEST_FILE_NATIVE.test(entry.name))) continue;
-      if (/\.(?:min|d)\.[cm]?[jt]s$/.test(entry.name)) continue; // .d.mts, .min.cjs, ... too (issue #416)
+      if (/\.(?:min|d)\.[cm]?[jt]s$/i.test(entry.name)) continue; // .d.mts, .min.cjs, .MIN.JS, ... too (issue #416)
       out.push(full);
     }
   }
@@ -3691,10 +3735,16 @@ function scan(targets, opts = {}) {
   const kindCache = new Map();
   const counted = new Set();
   const reported = new Set();
-  const display = (file) => path.relative(process.cwd(), file) || file;
+  const cwd = process.cwd();
+  const realCwd = realPath(cwd);
+  // The path as given, unless it leaves the current folder only because one
+  // side went through a symlink (issue #452).
+  const display = (file, real) => (relativeWithin(cwd, file) ?? relativeWithin(realCwd, real) ?? path.relative(cwd, file)) || file;
   let filesScanned = 0;
   for (const target of targets) {
     const root = path.resolve(target);
+    const realRoot = realPath(root);
+    const resolved = (file) => realRoot + file.slice(root.length);
     let isDirectory;
     try {
       isDirectory = fs.statSync(root).isDirectory();
@@ -3705,8 +3755,9 @@ function scan(targets, opts = {}) {
     const ignoreRules = [...config.ignoreRules, ...(opts.ignoreRules || [])];
     const unreadableDirs = [];
     for (const file of walk(root, opts, [], unreadableDirs)) {
-      if (ignoredPath(file, config)) continue;
-      const rel = display(file);
+      const real = resolved(file);
+      if (ignoredPath(file, config, real)) continue;
+      const rel = display(file, real);
       let text;
       try {
         text = fs.readFileSync(file, "utf8");
@@ -3718,8 +3769,8 @@ function scan(targets, opts = {}) {
         if (!skipped.includes(rel)) skipped.push(rel);
         continue;
       }
-      if (!counted.has(file)) {
-        counted.add(file);
+      if (!counted.has(rel)) {
+        counted.add(rel);
         filesScanned++;
       }
       const kind = opts.platform || projectKind(path.dirname(file), kindCache);
@@ -3731,7 +3782,8 @@ function scan(targets, opts = {}) {
       }
     }
     for (const dir of unreadableDirs) {
-      if (!unreadable.includes(display(dir))) unreadable.push(display(dir));
+      const rel = display(dir, resolved(dir));
+      if (!unreadable.includes(rel)) unreadable.push(rel);
     }
   }
   findings.sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] || byCode(a.file, b.file) || a.line - b.line);
